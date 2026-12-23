@@ -214,7 +214,8 @@ impl Browser {
     }
 
     /// The browser to use: the one `OPENBNET_BROWSER` names, else the
-    /// desktop's default browser, else the first well-known one on `PATH`.
+    /// desktop's default browser, else the first well-known one on `PATH`,
+    /// else the first installed as a Flatpak application.
     ///
     /// An `OPENBNET_BROWSER` that names no usable browser is an error rather
     /// than a reason to fall back, so a typo does not silently pick another
@@ -227,7 +228,9 @@ impl Browser {
         if let Some(browser) = detect::default_browser(path.as_deref()) {
             return Ok(browser);
         }
-        detect::well_known(path.as_deref()).ok_or(Error::NoBrowser)
+        detect::well_known(path.as_deref())
+            .or_else(detect::flatpak_installed)
+            .ok_or(Error::NoBrowser)
     }
 
     /// The browser an `OPENBNET_BROWSER` value names: a path, or a program

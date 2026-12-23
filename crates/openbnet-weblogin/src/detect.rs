@@ -54,6 +54,26 @@ const WELL_KNOWN: &[(&str, &str, Family)] = &[
     ("cromite", "Cromite", Family::Chromium),
 ];
 
+/// Flatpak application identifiers of browsers this crate can drive, with the
+/// name shown to the user. A desktop where every browser comes as a Flatpak —
+/// the Steam Deck is one — has no browser program on `PATH` at all, so the
+/// identifiers are the only way to notice one.
+///
+/// No Firefox is listed: Chromium hands its debugging pipe to the browser
+/// through the sandbox, while Firefox's BiDi needs a file inside the profile,
+/// and a sandboxed browser's home directory is not the host's, as the `bidi`
+/// module describes.
+const FLATPAK: &[(&str, &str, Family)] = &[
+    ("com.google.Chrome", "Google Chrome", Family::Chromium),
+    ("com.google.Chrome.beta", "Google Chrome Beta", Family::Chromium),
+    ("com.google.Chrome.unstable", "Google Chrome Dev", Family::Chromium),
+    ("org.chromium.Chromium", "Chromium", Family::Chromium),
+    ("com.brave.Browser", "Brave", Family::Chromium),
+    ("com.vivaldi.Vivaldi", "Vivaldi", Family::Chromium),
+    ("com.microsoft.Edge", "Microsoft Edge", Family::Chromium),
+    ("com.operasoftware.Opera", "Opera", Family::Chromium),
+];
+
 /// The browser a program file name stands for, if it is a well-known one.
 pub(crate) fn classify_name(file_name: &str) -> Option<(&'static str, Family)> {
     let file_name = file_name.to_ascii_lowercase();
@@ -260,38 +280,105 @@ fn is_field_code(arg: &str) -> bool {
         && chars.next().is_none()
 }
 
+/// The arguments of an `Exec` value, with a leading `env` and its variable
+/// assignments dropped so that the program comes first.
+pub(crate) fn strip_env(args: &mut Vec<&str>) {
+    if args.first().is_none_or(|program| file_name(program) != "env") {
+        return;
+    }
+    // `env [-i] [-u NAME] VAR=value… program`
+    let mut until = 1;
+    while let Some(arg) = args.get(until) {
+        match *arg {
+            "-u" | "--unset" => until += 2,
+            arg if arg.starts_with('-') || arg.contains('=') => until += 1,
+            _ => break,
+        }
+    }
+    args.drain(..until.min(args.len()));
+}
+
 /// The browser program an `Exec` value starts, skipping an `env VAR=value`
 /// prefix.
 ///
-/// `None` for Flatpak and Snap launchers: a sandboxed browser cannot be
-/// handed an arbitrary profile directory on the host (nor an inherited
-/// debugging pipe), so those are skipped until they get dedicated support.
+/// `None` for Flatpak and Snap launchers: neither is a browser itself, and
+/// Snap's sandbox hides both the profile and the debugging pipes. A Flatpak
+/// browser is found by [`flatpak_app`] and [`find_flatpak_launcher`] instead.
 pub(crate) fn exec_program(exec: &str) -> Option<String> {
-    let args = split_exec(exec);
-    let mut args = args.iter().map(String::as_str).peekable();
-    let mut program = args.next()?;
-    if file_name(program) == "env" {
-        // `env [-i] [-u NAME] VAR=value… program`
-        loop {
-            let next = args.next()?;
-            match next {
-                "-u" | "--unset" => {
-                    args.next()?;
-                }
-                arg if arg.starts_with('-') || arg.contains('=') => {}
-                arg => {
-                    program = arg;
-                    break;
-                }
-            }
-        }
-    }
-    let name = file_name(program);
-    let sandboxed = name == "flatpak"
-        || name == "snap"
+    let parts = split_exec(exec);
+    let mut args = parts.iter().map(String::as_str).collect();
+    strip_env(&mut args);
+    let program = *args.first()?;
+    let sandboxed = name_is(program, "flatpak")
+        || name_is(program, "snap")
         || program.starts_with("/snap/")
         || program.contains("/flatpak/exports/bin/");
     (!sandboxed).then(|| program.to_owned())
+}
+
+fn name_is(program: &str, name: &str) -> bool {
+    file_name(program) == name
+}
+
+/// The Flatpak application an `Exec` value starts, when it is one of the
+/// browsers in [`FLATPAK`]: the identifier, as `flatpak run` takes it.
+pub(crate) fn flatpak_app(exec: &str) -> Option<String> {
+    let parts = split_exec(exec);
+    let mut args = parts.iter().map(String::as_str).collect();
+    strip_env(&mut args);
+    let program = *args.first()?;
+    // The launcher flatpak exports is named after the application and runs
+    // it, so that name says it on its own.
+    if program.contains("/flatpak/exports/bin/") || args.len() == 1 {
+        return known_flatpak(file_name(program));
+    }
+    if !name_is(program, "flatpak") {
+        return None;
+    }
+    let mut at = 1;
+    if args.get(at) == Some(&"run") {
+        at += 1;
+    }
+    // The options come before the application, and a desktop entry writes
+    // them as `--option=value`, never as `--option value`.
+    while args.get(at).is_some_and(|arg| arg.starts_with('-')) {
+        at += 1;
+    }
+    known_flatpak(args.get(at)?)
+}
+
+fn known_flatpak(name: &str) -> Option<String> {
+    FLATPAK.iter().find(|(id, _, _)| *id == name).map(|(id, _, _)| (*id).to_owned())
+}
+
+/// The directories `flatpak` links the launchers of installed applications
+/// in, the user's own first.
+pub(crate) fn flatpak_exports_dirs(data_home: Option<&OsStr>, home: Option<&OsStr>) -> Vec<PathBuf> {
+    let user = match data_home.filter(|value| !value.is_empty()) {
+        Some(data_home) => PathBuf::from(data_home),
+        None => match home.filter(|value| !value.is_empty()) {
+            Some(home) => Path::new(home).join(".local/share"),
+            None => return vec![PathBuf::from("/var/lib/flatpak/exports/bin")],
+        },
+    };
+    vec![user.join("flatpak/exports/bin"), PathBuf::from("/var/lib/flatpak/exports/bin")]
+}
+
+/// The launcher installed for the Flatpak application `id`, when it is a
+/// browser this crate can drive and one of `exports` has it.
+pub(crate) fn find_flatpak_launcher(id: &str, exports: &[PathBuf]) -> Option<PathBuf> {
+    known_flatpak(id).filter(|known| known == id)?;
+    exports.iter().map(|dir| dir.join(id)).find(|launcher| is_executable_file(launcher))
+}
+
+/// The browser a sandboxed `Exec` value starts: the launcher flatpak exports
+/// for it, named and classified by [`FLATPAK`] so that no browser has to be
+/// started to learn what it is.
+fn flatpak_browser(exec: &str, exports: &[PathBuf]) -> Option<Browser> {
+    let id = flatpak_app(exec)?;
+    let program = find_flatpak_launcher(&id, exports)?;
+    let (_, name, family) = FLATPAK.iter().find(|(browser, _, _)| *browser == id)?;
+    Some(Browser { name: (*name).to_owned(), family: *family, program })
 }
 
 fn file_name(program: &str) -> &str {
@@ -314,15 +401,39 @@ pub(crate) fn default_browser(path: Option<&OsStr>) -> Option<Browser> {
     let mut query = Command::new(find_in_path("xdg-settings", path)?);
     query.args(["get", "default-web-browser"]);
     let id = process::output_with_timeout(query, QUERY_TIMEOUT)?;
-    let dirs = application_dirs(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-        std::env::var_os("XDG_DATA_DIRS").as_deref(),
-    );
+    let data_home = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    let dirs = application_dirs(data_home.as_deref(), home.as_deref(), std::env::var_os("XDG_DATA_DIRS").as_deref());
     let file = find_desktop_file(id.trim(), &dirs)?;
     let exec = desktop_entry_exec(&fs::read_to_string(file).ok()?)?;
-    let program = resolve_program(&exec_program(&exec)?, path)?;
-    Browser::from_program(&program).ok()
+    match exec_program(&exec) {
+        Some(program) => Browser::from_program(&resolve_program(&program, path)?).ok(),
+        // A browser installed as a Flatpak is started through the launcher
+        // flatpak exports for it, which takes the browser's own arguments and
+        // hands the debugging pipe through the sandbox.
+        None => flatpak_browser(&exec, &flatpak_exports_dirs(data_home.as_deref(), home.as_deref())),
+    }
+}
+
+/// The browser to fall back on when the desktop named none and no well-known
+/// name is on `PATH`: one installed as a Flatpak application.
+pub(crate) fn flatpak_installed() -> Option<Browser> {
+    let exports = flatpak_exports_dirs(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    );
+    flatpak_well_known(&exports)
+}
+
+/// The first browser of [`FLATPAK`] whose launcher one of `exports` has.
+pub(crate) fn flatpak_well_known(exports: &[PathBuf]) -> Option<Browser> {
+    FLATPAK.iter().find_map(|&(id, name, family)| {
+        find_flatpak_launcher(id, exports).map(|program| Browser {
+            name: name.to_owned(),
+            family,
+            program,
+        })
+    })
 }
 
 /// What `program --version` prints, if it answers in time.
@@ -429,6 +540,62 @@ mod tests {
             None
         );
         assert_eq!(exec_program("env BAMF_DESKTOP_FILE_HINT=x /snap/bin/chromium %U"), None);
+    }
+
+    #[test]
+    fn finds_flatpak_browsers() {
+        let chrome = "flatpak run --branch=stable --arch=x86_64 --command=google-chrome-stable com.google.Chrome";
+        assert_eq!(flatpak_app(chrome).as_deref(), Some("com.google.Chrome"));
+        assert_eq!(
+            flatpak_app("/usr/bin/flatpak run org.chromium.Chromium @@u %U @@").as_deref(),
+            Some("org.chromium.Chromium")
+        );
+        assert_eq!(
+            flatpak_app("env BAMF=x flatpak run com.brave.Browser %U").as_deref(),
+            Some("com.brave.Browser")
+        );
+        // The exported launcher is the application under its own name.
+        assert_eq!(
+            flatpak_app("/var/lib/flatpak/exports/bin/com.google.Chrome %U").as_deref(),
+            Some("com.google.Chrome")
+        );
+        // Not a browser, or not sandboxed at all.
+        assert_eq!(flatpak_app("flatpak run org.videolan.VLC"), None);
+        assert_eq!(flatpak_app("/snap/bin/chromium %U"), None);
+        assert_eq!(flatpak_app("firefox %u"), None);
+        assert_eq!(flatpak_app(""), None);
+    }
+
+    #[test]
+    fn uses_the_exported_launcher_of_an_installed_browser() {
+        let user = tempfile::tempdir().unwrap();
+        let system = tempfile::tempdir().unwrap();
+        let dirs = [user.path().to_path_buf(), system.path().to_path_buf()];
+        let exports = flatpak_exports_dirs(None, Some(user.path().as_os_str()));
+        assert_eq!(exports[0], user.path().join(".local/share/flatpak/exports/bin"));
+        assert_eq!(exports[1], PathBuf::from("/var/lib/flatpak/exports/bin"));
+        assert_eq!(
+            flatpak_exports_dirs(Some(OsStr::new("/data")), None)[0],
+            PathBuf::from("/data/flatpak/exports/bin")
+        );
+
+        // Nothing installed yet: no browser, whatever the entry says.
+        let exec = "flatpak run com.google.Chrome %U";
+        assert_eq!(flatpak_browser(exec, &dirs), None);
+        assert_eq!(find_flatpak_launcher("com.google.Chrome", &dirs), None);
+        // Not one of the browsers this crate drives.
+        assert_eq!(find_flatpak_launcher("org.videolan.VLC", &dirs), None);
+
+        // A launcher that is there but not executable is no installation
+        // either; the real one is a script flatpak links.
+        fs::write(user.path().join("com.google.Chrome"), "").unwrap();
+        assert_eq!(flatpak_browser(exec, &dirs), None);
+        let launcher = executable(system.path(), "com.google.Chrome");
+        let browser = flatpak_browser(exec, &dirs).unwrap();
+        assert_eq!(browser.program, launcher);
+        assert_eq!(browser.name, "Google Chrome");
+        assert_eq!(browser.family, Family::Chromium);
+        assert_eq!(flatpak_well_known(&dirs), Some(browser));
     }
 
     #[test]
