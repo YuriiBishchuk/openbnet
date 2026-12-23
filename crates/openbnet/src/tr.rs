@@ -43,7 +43,7 @@ macro_rules! mark {
     };
 }
 
-const FILES: [(&str, &str); 13] = [
+const FILES: [(&str, &str); 14] = [
     ("deDE", include_str!("../lang/deDE.json")),
     ("esES", include_str!("../lang/esES.json")),
     ("esMX", include_str!("../lang/esMX.json")),
@@ -55,6 +55,7 @@ const FILES: [(&str, &str); 13] = [
     ("ptBR", include_str!("../lang/ptBR.json")),
     ("ruRU", include_str!("../lang/ruRU.json")),
     ("thTH", include_str!("../lang/thTH.json")),
+    ("ukUA", include_str!("../lang/ukUA.json")),
     ("zhCN", include_str!("../lang/zhCN.json")),
     ("zhTW", include_str!("../lang/zhTW.json")),
 ];
@@ -86,9 +87,9 @@ fn form(locale: &str, count: u64) -> usize {
         "jaJP" | "koKR" | "thTH" | "zhCN" | "zhTW" => 0,
         "frFR" | "ptBR" => usize::from(count > 1),
         "plPL" if count == 1 => 0,
-        "ruRU" if ten == 1 && hundred != 11 => 0,
-        "plPL" | "ruRU" if (2..=4).contains(&ten) && !(12..=14).contains(&hundred) => 1,
-        "plPL" | "ruRU" => 2,
+        "ruRU" | "ukUA" if ten == 1 && hundred != 11 => 0,
+        "plPL" | "ruRU" | "ukUA" if (2..=4).contains(&ten) && !(12..=14).contains(&hundred) => 1,
+        "plPL" | "ruRU" | "ukUA" => 2,
         _ => usize::from(count != 1),
     }
 }
@@ -295,6 +296,7 @@ mod tests {
         assert_eq!(forms("frFR", &[0, 1, 2]), [0, 0, 1]);
         assert_eq!(forms("plPL", &[1, 2, 5, 12, 21, 22]), [0, 1, 2, 2, 2, 1]);
         assert_eq!(forms("ruRU", &[1, 2, 5, 11, 12, 21, 22]), [0, 1, 2, 2, 2, 0, 1]);
+        assert_eq!(forms("ukUA", &[1, 2, 5, 11, 12, 21, 22]), [0, 1, 2, 2, 2, 0, 1]);
         assert_eq!(forms("jaJP", &[0, 1, 2]), [0, 0, 0]);
     }
 }

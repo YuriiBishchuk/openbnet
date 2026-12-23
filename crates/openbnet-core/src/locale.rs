@@ -37,11 +37,21 @@ pub const ALL: [Locale; 15] = [
 
 const ENGLISH: usize = 2;
 
+/// Languages the client's own words come in that the publisher does not
+/// offer. There is nothing to ask the publisher in them for, so `dashed` is
+/// English's, and the pages stay in the language the publisher has them in.
+pub const UI_ONLY: [Locale; 1] = [locale("ukUA", "en-us", "Українська")];
+
+/// Every language the client can be in: the publisher's, then its own.
+pub fn languages() -> impl Iterator<Item = &'static Locale> {
+    ALL.iter().chain(UI_ONLY.iter())
+}
+
 static CURRENT: RwLock<&'static Locale> = RwLock::new(&ALL[ENGLISH]);
 
 /// The one called `code`, else English.
 pub fn find(code: &str) -> &'static Locale {
-    ALL.iter().find(|locale| locale.code == code).unwrap_or(&ALL[ENGLISH])
+    languages().find(|locale| locale.code == code).unwrap_or(&ALL[ENGLISH])
 }
 
 pub fn current() -> &'static Locale {
@@ -65,5 +75,13 @@ mod tests {
             let plain = locale.dashed.replace('-', "");
             assert_eq!(plain, locale.code.to_lowercase());
         }
+    }
+
+    /// A language only the client speaks is offered but asked for in English.
+    #[test]
+    fn a_language_only_of_its_own() {
+        assert!(languages().any(|locale| locale.code == "ukUA"));
+        assert_eq!(find("ukUA").name, "Українська");
+        assert_eq!(find("ukUA").dashed, "en-us");
     }
 }

@@ -85,8 +85,7 @@ fn entry(label: &str, selected: bool, option: ClientOption) -> MenuEntry<Message
 pub(super) fn page(app: &App) -> Element<'_, Message> {
     let client = &app.settings.client;
     let language = locale::find(client.language());
-    let languages = locale::ALL
-        .iter()
+    let languages = locale::languages()
         .map(|one| entry(one.name, one.code == language.code, ClientOption::Language(one.code)))
         .collect();
     let layouts = Layout::ALL

@@ -114,7 +114,7 @@ pub fn window<'a>(app: &'a App, setup: &'a Setup) -> Element<'a, Message> {
 /// The risks are to be read, so in the reader's own language.
 fn language(app: &App) -> Element<'_, Message> {
     let language = locale::find(app.settings.client.language());
-    let entries = locale::ALL.iter().map(|one| MenuEntry::Item {
+    let entries = locale::languages().map(|one| MenuEntry::Item {
         label: one.name.to_owned(),
         selected: one.code == language.code,
         value: Message::ClientOption(ClientOption::Language(one.code)),
